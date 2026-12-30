@@ -1,0 +1,33 @@
+# Dữ liệu thật: mật khẩu, tài khoản, phân quyền, API key, nhật ký. Không bao giờ đẩy lên.
+data/
+MAT_KHAU_ADMIN_LAN_DAU.txt
+
+# Chứng chỉ HTTPS và khóa riêng
+*.key
+*.pem
+*.pfx
+*.p12
+*.crt
+*.cer
+
+# File mở nhanh do máy chủ tạo, có chứa IP và tên máy nội bộ
+Mở DocuHub.html
+Mở kho tài liệu.html
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# File tạm, nhật ký
+*.log
+*.tmp
+~$*
+
+# Trình soạn thảo, hệ điều hành
+.vscode/
+.idea/
+.claude/
+Thumbs.db
+desktop.ini
