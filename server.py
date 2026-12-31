@@ -25,6 +25,7 @@ import secrets
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import threading
@@ -922,6 +923,123 @@ def set_av(on):
     broadcast_cfg()
 
 
+# ---------- mở bằng ứng dụng trên máy người dùng ----------
+# Trình duyệt gửi cho DocuHub Mở File một vé dùng một lần; chương trình đổi lấy khóa chỉ dùng được cho đúng một file.
+OPEN_LAUNCH, OPEN_KEYS = {}, {}
+OPEN_LOCK = threading.Lock()
+OPEN_SRC = os.path.join(APP_DIR, "DocuHub_Mo_File.cs")
+RISKY = set("exe com scr pif bat cmd ps1 psm1 psd1 vbs vbe js jse wsf wsh ws hta msi msp mst msix msixbundle appx appxbundle lnk url website scf reg inf jar jnlp "
+            "cpl dll ocx sys msc chm hlp gadget application appref-ms settingcontent-ms library-ms searchconnector-ms search-ms theme themepack diagcab "
+            "py pyw pyz iso img vhd vhdx rdp xll wll sct job".split())
+
+
+DEVICES, WAITERS = {}, {}  # máy đã cài DocuHub Mở File: mã máy (băm của khóa) -> tài khoản; và hàng chờ của máy đang trực
+
+
+def devices_path():
+    return os.path.join(DATA_DIR, "devices.json")
+
+
+def load_devices():
+    DEVICES.clear()
+    try:
+        with open(devices_path(), encoding="utf-8") as f:
+            DEVICES.update(json.load(f))
+    except (OSError, ValueError):
+        pass
+
+
+def device_id(key):
+    return hashlib.sha256(str(key).encode()).hexdigest()
+
+
+def device_user(i):
+    """Khóa máy hết tác dụng khi tài khoản bị khóa, đổi mật khẩu, hoặc 90 ngày không mở file nào."""
+    d = DEVICES.get(i)
+    return ticket_user({**d, "exp": d["t"] + 90 * 86400}) if d else None
+
+
+def pair_device(key, u):
+    """Nhận lại khóa cũ nếu còn dùng được cho đúng tài khoản này, không thì cấp khóa mới."""
+    with LOCK:
+        i = device_id(key)
+        old = device_user(i) if key else None
+        if not old or old["u"] != u["u"]:
+            key = secrets.token_urlsafe(32)
+            i = device_id(key)
+        elif time.time() - DEVICES[i]["t"] < 86400:
+            return key, i
+        DEVICES[i] = {"u": u["u"], "hash": u["hash"], "t": time.time()}
+        for k in [k for k in DEVICES if not device_user(k)]:
+            del DEVICES[k]
+        mine = sorted((k for k, d in DEVICES.items() if d["u"] == u["u"]), key=lambda k: DEVICES[k]["t"])
+        for k in mine[:-20]:
+            del DEVICES[k]
+        tmp = devices_path() + ".new"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(DEVICES, f)
+        os.replace(tmp, devices_path())
+    return key, i
+
+
+def make_ticket(box, u, p, life):
+    now, t = time.time(), secrets.token_urlsafe(32)
+    with LOCK:
+        for k in [k for k, v in box.items() if v["exp"] < now]:
+            del box[k]
+        mine = [k for k, v in box.items() if v["u"] == u["u"]]
+        for k in mine[:-199]:
+            del box[k]
+        box[t] = {"u": u["u"], "hash": u["hash"], "p": p, "exp": now + life, "claimed": False}
+    return t
+
+
+def ticket_user(t):
+    """Người giữ vé, nếu vé còn hạn và tài khoản chưa bị khóa hay đổi mật khẩu."""
+    if not t or t["exp"] < time.time():
+        return None
+    u = next((x for x in CFG["users"] if x["u"] == t["u"]), None)
+    return u if u and not u["off"] and u["hash"] == t["hash"] else None
+
+
+def build_opener(define=""):
+    """Biên dịch DocuHub Mở File bằng trình biên dịch C# có sẵn trong Windows, kèm địa chỉ của máy chủ này."""
+    text = lambda s: json.dumps(s)  # chỉ gồm ASCII và \uXXXX nên cũng là chuỗi C# hợp lệ
+    conf = ('using System.Reflection;\n[assembly: AssemblyTitle("DocuHub M\\u1edf File")]\n[assembly: AssemblyProduct("DocuHub")]\n[assembly: AssemblyVersion("1.0.0.0")]\n'
+            "static class Conf {\n  public const string Id = %s;\n  public static readonly string[] Urls = { %s };\n  public static readonly string[] Risky = { %s };\n}\n"
+            % (text(CFG["id"]), ", ".join(map(text, all_urls())), ", ".join(map(text, sorted(RISKY)))))
+    with open(OPEN_SRC, "rb") as f:
+        sig = hashlib.sha256(f.read() + conf.encode() + define.encode()).hexdigest()[:16]
+    folder = os.path.join(DATA_DIR, "open")
+    exe = os.path.join(folder, f"{sig}.exe")
+    with OPEN_LOCK:
+        if not os.path.exists(exe):
+            shutil.rmtree(folder, ignore_errors=True)
+            os.makedirs(folder, exist_ok=True)
+            net = os.path.join(os.environ["SystemRoot"], "Microsoft.NET")
+            csc = next((p for d in ("Framework64", "Framework") if os.path.exists(p := os.path.join(net, d, "v4.0.30319", "csc.exe"))), None)
+            if not csc:
+                raise Err(503, "Máy chủ thiếu .NET Framework 4 nên chưa tạo được chương trình.")
+            with open(os.path.join(folder, "Conf.cs"), "w", encoding="ascii") as f:
+                f.write(conf)
+            args = [csc, "/nologo", "/target:winexe", "/optimize+", "/codepage:65001", f"/out:{sig}.tmp", "/r:System.Web.Extensions.dll", "/r:System.Security.dll"]
+            icon = re.search(rb'<link rel="icon"[^>]*base64,([^"]+)"', page()["raw"])
+            if icon:
+                png = base64.b64decode(icon[1])
+                with open(os.path.join(folder, "app.ico"), "wb") as f:
+                    f.write(struct.pack("<HHHBBBBHHII", 0, 1, 1, 64, 64, 0, 0, 1, 32, len(png), 22) + png)
+                args.append("/win32icon:app.ico")
+            if define:
+                args.append("/define:" + define)
+            r = subprocess.run([*args, "Conf.cs", OPEN_SRC], cwd=folder, capture_output=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
+            if r.returncode:
+                print("Không tạo được DocuHub Mở File:", r.stdout.decode("oem", "replace"), flush=True)
+                raise Err(503, "Máy chủ chưa tạo được chương trình. Quản trị viên xem data\\server.log.")
+            os.replace(os.path.join(folder, f"{sig}.tmp"), exe)
+        with open(exe, "rb") as f:
+            return f.read()
+
+
 # ---------- phiên đăng nhập ----------
 def session_user(sid):
     s = SESSIONS.get(sid)
@@ -1490,7 +1608,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def handle_any(self):
-        self.left, self.started, self.user, self.sid = 0, False, None, ""
+        self.left, self.started, self.user, self.sid, self.ticket = 0, False, None, "", ""
         size = self.headers.get_all("Content-Length") or ["0"]
         try:
             try:
@@ -1507,8 +1625,12 @@ class Handler(BaseHTTPRequestHandler):
                     raise Err(403, "Yêu cầu không hợp lệ.")
                 self.sid = next((c.strip()[7:] for c in self.headers.get("Cookie", "").split(";")
                                  if c.strip().startswith("dr_sid=")), "")
-                self.user = session_user(self.sid)
-                if fn.__name__ not in OPEN:
+                self.ticket = self.headers.get("X-Ticket", "")
+                if self.ticket:
+                    self.use_ticket(fn.__name__)
+                else:
+                    self.user = session_user(self.sid)
+                if fn.__name__ not in OPEN and not self.ticket:
                     if not self.user:
                         raise Err(401, "Bạn cần đăng nhập.")
                     if fn.__name__ != "events":
@@ -1537,6 +1659,18 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     do_GET = do_POST = do_PUT = handle_any
+
+    def use_ticket(self, fn):
+        """Khóa của DocuHub Mở File chỉ đọc và ghi được đúng một file, với đúng quyền hiện tại của người dùng."""
+        t = OPEN_KEYS.get(self.ticket)
+        self.user = ticket_user(t)
+        if not self.user:
+            raise Err(401, "Phiên mở file đã hết hoặc máy chủ vừa khởi động lại. Hãy mở lại từ trang web.")
+        mode = self.query.get("mode")
+        if fn not in ("get_file", "put_file") or fn == "put_file" and mode != "keep" and not (mode == "over" and self.query.get("ifm")):
+            raise Err(403, "Yêu cầu không hợp lệ.")
+        t["exp"] = time.time() + SESSION_IDLE
+        self.query.update(p=t["p"], dl="1")
 
     def drain(self):
         """Đọc hết phần nội dung chưa dùng, nếu không nó sẽ lẫn vào yêu cầu kế tiếp trên cùng kết nối."""
@@ -1787,7 +1921,8 @@ class Handler(BaseHTTPRequestHandler):
                 AV_STAT["stopped"] += 1
                 audit(self.client_address[0], {"act": "virus_upload", "path": p, "user": self.user["u"]})
                 raise Err(422, f'"{name}" có virus nên không được lưu.', "virus")
-            need(session_user(self.sid) or {"role": "", "u": ""}, d, 3)  # quyền có thể đổi trong lúc tải lên
+            now = ticket_user(OPEN_KEYS.get(self.ticket)) if self.ticket else session_user(self.sid)
+            need(now or {"role": "", "u": ""}, d, 3)  # quyền có thể đổi trong lúc tải lên
             existed = os.path.exists(real)
             if mode == "over":
                 ifm = self.query.get("ifm")
@@ -1816,8 +1951,66 @@ class Handler(BaseHTTPRequestHandler):
         st = os.stat(real)
         if clean is False:
             VERDICT[p.lower()] = (mark(st), False, time.time(), p)
+        if self.ticket in OPEN_KEYS:
+            OPEN_KEYS[self.ticket]["p"] = p  # bản lưu riêng thì những lần lưu sau vào đúng bản đó
         self.act("edit" if existed else "add", p)
         self.reply(200, {"path": p, "size": st.st_size, "mtime": st.st_mtime_ns // 1_000_000})
+
+    def open_file(self):
+        d = self.body()
+        p, dev = vpath(d.get("p")), str(d.get("device") or "")
+        need(self.user, parent(p), 2)
+        if not os.path.isfile(resolve(p)):
+            raise FileNotFoundError
+        if p.rpartition(".")[2].lower() in RISKY:
+            raise Err(400, "Loại file này có thể tự chạy lệnh nên không mở thẳng được. Hãy dùng Tải xuống.")
+        t, w, sent = make_ticket(OPEN_LAUNCH, self.user, p, 180), WAITERS.get(dev), False
+        if w and w["t"] > time.time() - 30 and (device_user(dev) or {}).get("u") == self.user["u"]:
+            w["q"].put(t)
+            sent = True
+        self.reply(200, {"t": t, "sent": sent})
+
+    def open_wait(self):
+        """DocuHub Mở File trên máy người dùng chờ ở đây; có vé thì nhận ngay, không thì 25 giây hỏi lại một lần."""
+        i = device_id(self.headers.get("X-Device", ""))
+        if not device_user(i):
+            raise Err(401, "Máy này chưa được ghép với tài khoản nào.")
+        with LOCK:
+            w = WAITERS.setdefault(i, {"q": queue.Queue(), "t": 0})
+            w["t"] = time.time()
+        end = time.time() + 25
+        while (left := end - time.time()) > 0:
+            try:
+                t = w["q"].get(timeout=left)
+            except queue.Empty:
+                break
+            v = OPEN_LAUNCH.get(t)
+            if v and not v["claimed"] and device_user(i) and ticket_user(v):
+                return self.reply(200, {"t": t})
+        self.reply(200, {})
+
+    def open_state(self):
+        t = OPEN_LAUNCH.get(self.query.get("t", ""))
+        self.reply(200, {"claimed": bool(t and t["claimed"] and t["u"] == self.user["u"]),
+                         "device": t.get("device") if t and t["u"] == self.user["u"] else None})
+
+    def open_start(self):
+        """DocuHub Mở File đổi vé lấy khóa. Mỗi vé chỉ đổi được một lần."""
+        b = self.body(4096)
+        t = OPEN_LAUNCH.get(str(b.get("t") or ""))
+        with LOCK:
+            u = ticket_user(t) if t and not t["claimed"] else None
+            if not u:
+                raise Err(401, "Liên kết mở file đã hết hạn. Hãy bấm lại trên trang web.")
+            t["claimed"] = True
+        d, _, name = t["p"].rpartition("/")
+        need(u, d, 2)
+        key, t["device"] = pair_device(str(b.get("device") or ""), u)
+        audit(self.client_address[0], {"act": "open", "path": t["p"], "user": u["u"]})
+        self.reply(200, {"key": make_ticket(OPEN_KEYS, u, t["p"], SESSION_IDLE), "name": name, "path": t["p"], "write": level(u, d) >= 3, "device": key})
+
+    def open_app(self):
+        self.reply(200, build_opener(), "application/octet-stream", {"Content-Disposition": 'attachment; filename="DocuHub-Mo-File.exe"'})
 
     def mkdir(self):
         p = vpath(self.body().get("p"))
@@ -2054,11 +2247,12 @@ ROUTES = {
     ("GET", "/"): H.index_page, ("GET", "/api/me"): H.me, ("GET", "/api/ping"): H.ping, ("GET", "/api/shortcut"): H.shortcut, ("POST", "/api/login"): H.login, ("POST", "/api/logout"): H.logout,
     ("POST", "/api/password"): H.password, ("GET", "/api/ls"): H.ls, ("GET", "/api/index"): H.index,
     ("GET", "/api/file"): H.get_file, ("PUT", "/api/file"): H.put_file, ("GET", "/api/activity"): H.activity,
+    ("POST", "/api/open"): H.open_file, ("GET", "/api/open"): H.open_state, ("POST", "/api/open/start"): H.open_start, ("GET", "/api/open/app"): H.open_app, ("GET", "/api/open/wait"): H.open_wait,
     ("POST", "/api/mkdir"): H.mkdir, ("POST", "/api/rename"): H.rename, ("POST", "/api/delete"): H.delete,
     ("PUT", "/api/cfg"): H.put_cfg, ("GET", "/api/drives"): H.drives, ("GET", "/api/machine"): H.machine, ("POST", "/api/machine"): H.machine_do, ("GET", "/api/browse"): H.browse,
     ("POST", "/api/check"): H.check, ("POST", "/api/llm"): H.llm, ("GET", "/api/events"): H.events,
 }
-OPEN = {"index_page", "me", "login", "ping"}
+OPEN = {"index_page", "me", "login", "ping", "open_start", "open_wait"}
 ADMIN = {"put_cfg", "drives", "browse", "check", "machine", "machine_do"}
 
 
@@ -2113,6 +2307,7 @@ class Server(ThreadingHTTPServer):
 def start(host, port, cert=None, key=None):
     global SCHEME, PORT
     load_cfg()
+    load_devices()
     srv = Server((host, port), Handler)
     PORT = srv.server_port
     if cert:

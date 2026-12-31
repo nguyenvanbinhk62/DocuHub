@@ -6,6 +6,7 @@ Máy chủ quản lý và chia sẻ tài liệu trong mạng nội bộ, chạy 
 - **Phân quyền từng thư mục** theo tài khoản, nhóm hoặc mọi người, với 5 mức từ không truy cập đến toàn quyền.
 - **Cập nhật real-time:** thay đổi từ trình duyệt, Explorer hay Word đều tự hiện cho người đang xem.
 - **Xem trước** PDF, Word, Excel, PowerPoint, CSV, ảnh, video, âm thanh và văn bản ngay trên trình duyệt.
+- **Mở bằng ứng dụng trên máy** (Word, Excel, AutoCAD...): nhấn Ctrl+S là file tự lưu lên máy chủ.
 - **Tìm kiếm** theo tên và nội dung file.
 - **Trợ lý AI tùy chọn:** chạy offline (tìm và trích đoạn), hoặc nối với API chuẩn OpenAI (Ollama, LM Studio...) hay Claude.
 - **Quét virus real-time tùy chọn** bằng phần mềm diệt virus có sẵn trên máy chủ.
@@ -33,6 +34,18 @@ Phần dưới đây dành cho người quản trị. Người dùng chỉ cần
 - Khi đã dừng thì trang web không tự bật lại được. Bấm đúp `Mo_May_Chu.pyw` trên máy chủ.
 - Tự chạy chỉ có tác dụng sau khi tài khoản Windows đó đăng nhập, không chạy ở màn hình khóa lúc vừa bật máy.
 - Không bật được thì xem `data\server.log`.
+
+## Mở bằng ứng dụng trên máy người dùng
+- Bấm vào file, chọn **Mở bằng ứng dụng**, file mở thẳng bằng ứng dụng mặc định của máy. Máy chưa cài **DocuHub Mở File** thì trang web hướng dẫn cài: chỉ một lần cho mỗi tài khoản Windows, không cần quyền Administrator.
+- Lần đầu trên mỗi trình duyệt, trình duyệt hỏi có cho mở DocuHub không, hãy cho phép. Từ lần sau không hỏi nữa, vì chương trình chạy ngầm cùng Windows và nhận file thẳng từ máy chủ. Đổi mật khẩu thì hỏi lại một lần.
+- Mỗi lần lưu, file tự lên máy chủ. Ai chỉ có quyền "Xem và tải xuống" thì mở ra để xem, không lưu lên được.
+- Nếu người khác vừa sửa cùng file đó, bản của bạn được lưu riêng thành `tên file (2)`, không ghi đè.
+- Mất mạng thì bản đang sửa vẫn nằm trên máy và tự đẩy lên khi có mạng lại. Nếu máy chủ đã khởi động lại hoặc quyền bị thu hồi, chương trình báo nơi giữ bản đó để tải lên bằng tay.
+- Đóng ứng dụng thì bản tạm tự xóa sau khi đã lưu lên máy chủ.
+- Word, Excel mở file ở **Chế độ xem bảo vệ**, bấm **Enable Editing** để sửa. Macro trong file bị Office chặn, giống như file tải từ trình duyệt.
+- Không mở thẳng các loại file có thể tự chạy lệnh (`.exe`, `.bat`, `.ps1`...).
+- Chương trình do chính máy chủ này tạo ra và chưa có chữ ký số, nên Windows SmartScreen có thể cảnh báo. Công ty có chặn ứng dụng lạ thì nhờ bộ phận IT cho phép.
+- Chương trình chỉ nhận file từ địa chỉ máy chủ lúc tải về. Đổi IP hoặc chuyển máy chủ thì người dùng tải và cài lại.
 
 ## Quét virus
 - Bật, tắt ở **Quản trị > Máy chủ > Quét virus real-time**. Mặc định là tắt.
@@ -87,9 +100,10 @@ Chuyển lên file server để chạy lâu dài thì làm theo [HUONG_DAN_FILE_
 | `Mo_May_Chu.pyw` | Bấm đúp để bật máy chủ và mở trang web |
 | `Cai_Dat_File_Server.cmd` | Cài để chạy bằng SYSTEM từ lúc mở máy, xem `HUONG_DAN_FILE_SERVER.md` |
 | `server.py`, `index.html` | Chương trình |
+| `DocuHub_Mo_File.cs` | Mã nguồn của DocuHub Mở File, máy chủ tự biên dịch khi có người tải |
 | `data\config.json` | Tài khoản (mật khẩu đã băm), phân quyền, thư mục, API key. Cần sao lưu và không chia sẻ |
 | `data\activity.log` | Ai làm gì, lúc nào, từ IP nào |
-| `test_server.py` | Kiểm tra: `python test_server.py api`, `browser`, `link` hoặc `start` |
+| `test_server.py` | Kiểm tra: `python test_server.py api`, `browser`, `link`, `start` hoặc `open` |
 
 ## Quên mật khẩu admin
 Nhờ một quản trị viên khác đặt lại trong **Người dùng**. Nếu không còn ai: dừng máy chủ, mở cửa sổ lệnh ở thư mục này và chạy `python server.py --reset-admin`, rồi bật lại máy chủ. Mật khẩu mới nằm trong `data\MAT_KHAU_ADMIN_LAN_DAU.txt`. Tài khoản khác, phân quyền và thư mục giữ nguyên.

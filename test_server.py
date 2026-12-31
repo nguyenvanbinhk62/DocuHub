@@ -3,6 +3,7 @@
   python test_server.py api        phân quyền, chặn thoát thư mục, thao tác file, real-time
   python test_server.py browser    giao diện thật bằng Chrome/Edge ẩn
   python test_server.py link       đổi IP, tự chạy, tường lửa
+  python test_server.py open       mở file bằng ứng dụng trên máy và lưu ngược lên máy chủ
   python test_server.py start      bật, khởi động lại, dừng, quyền thư mục data, đặt lại mật khẩu admin
 """
 import http.client
@@ -579,6 +580,9 @@ await test('Xem trước văn bản, ảnh, Word',async()=>{(await row('KhoA')).
   await classic('zip');const z=new JSZip();z.file('[Content_Types].xml','<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');z.file('_rels/.rels','<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');z.file('word/document.xml','<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Biên bản bàn giao</w:t></w:r></w:p></w:body></w:document>');
   $('#b6').click();const d=await dl(1),i=d.querySelector('input[type=file]'),t=new DataTransfer();t.items.add(new File([await z.generateAsync({type:'blob'})],'bb.docx'));t.items.add(new File(['<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>'],'a.svg'));i.files=t.files;i.dispatchEvent(new Event('change'));btn('Tải lên',d.querySelector('.df')).click();await none();
   (await row('bb.docx')).click();await until(()=>$('#pv section.docx')?.textContent.includes('Biên bản'),'docx');(await row('a.svg')).click();await until(()=>$('#pv img')?.naturalWidth>0,'svg')});
+await test('Mở bằng ứng dụng: mở ngay không hỏi, chưa cài thì mới hướng dẫn, đã ghép máy thì không qua trình duyệt',async()=>{const x={path:'KhoA/Chung/doc.txt',name:'doc.txt'},L=[],claim=(t,device)=>post('/api/open/start',{t,device});launch=u=>L.push(u.slice(15));WAIT=1;ok(acts(x).some(b=>b.textContent==='Mở bằng ứng dụng'&&!b.disabled),'Thiếu nút');
+  let p=openApp(x);await until(()=>L.length===1,'gửi vé');ok(!$('dialog'),'Hỏi trước khi mở');ok(/^[\w-]{43}$/.test(L[0]),L[0]);let d=await dl(1);ok(d.textContent.includes('Tải chương trình'),'Không hướng dẫn cài');LIMIT=1;await sleep(1500);ok($('dialog'),'Hộp hướng dẫn tự đóng khi chưa cài xong');LIMIT=170;btn('Đã cài, mở file',d).click();await until(()=>L.length===2,'vé mới');const key=(await claim(L[1])).device;await p;await none();
+  const w=fetch('/api/open/wait',{headers:{'X-Device':key}}).then(r=>r.json());await sleep(200);WAIT=9;p=openApp(x);const{t}=await w;ok(t&&L.length===2,'Vẫn qua trình duyệt');await claim(t,key);await p;ok(!$('dialog')&&L.length===2,'Còn hỏi')});
 await test('Sửa file rồi lưu xuống ổ đĩa',async()=>{(await row('doc.txt')).dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));const d=await dl(1);btn('Sửa nội dung',d).click();const ta=await until(()=>d.querySelector('textarea.ed'),'ô sửa');ta.value='đã sửa';ta.dispatchEvent(new Event('input'));btn('Lưu (Ctrl+S)',d).click();await until(async()=>await disk('read','KhoA/Chung/doc.txt')==='đã sửa','ghi đĩa');btn('✕',d).click();await none()});
 await test('Real-time: file mới từ Explorer tự hiện và có thông báo',async()=>{await until(()=>$('#net').textContent==='Trực tuyến','kết nối');await disk('write','KhoA/Chung/từ explorer.txt','1');await row('từ explorer.txt');await news('từ explorer.txt')});
 await test('Real-time: file đang xem tự cập nhật nội dung',async()=>{(await row('từ explorer.txt')).click();await until(()=>$('#pv pre')?.textContent==='1','bản cũ');await disk('write','KhoA/Chung/từ explorer.txt','bản mới');await until(()=>$('#pv pre')?.textContent==='bản mới','bản mới')});
@@ -938,6 +942,211 @@ def start():
             assert out.returncode == 1 and "Administrator" in out.stdout.decode("utf-8") and not (TMP / "data5").exists()
 
 
+def opener():
+    s = srv.start("127.0.0.1", 0)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    ad, lan, app = Web("ad"), Web("lan"), Web("app")
+    ad.login("admin", first_password())
+    configure(ad)
+    lan.login("lan", "matkhau-lan")
+    srv.all_urls = lambda: ["http://127.0.0.1:9", f"http://127.0.0.1:{srv.PORT}"]
+    it, vpn = A / "Phòng IT", A / "Phòng IT" / "vpn.txt"
+
+    def ticket(w, p):
+        return w.ok("POST", "/api/open", {"p": p})["t"]
+
+    def key(w, p):
+        return app.ok("POST", "/api/open/start", {"t": ticket(w, p)})
+
+    @test
+    def _():
+        "Vé mở file: đúng quyền, dùng một lần, chỉ chạm được đúng một file"
+        (it / "chay.EXE").write_bytes(b"MZ")
+        lan.denied(403, "POST", "/api/open", {"p": "KhoA/Kế toán/lương.txt"})
+        lan.denied(400, "POST", "/api/open", {"p": "KhoA/Phòng IT/chay.EXE"})
+        lan.denied(404, "POST", "/api/open", {"p": "KhoA/Phòng IT"})
+        lan.denied(400, "POST", "/api/open", {"p": "KhoA/../ngoai/ngoai.txt"})
+        t = ticket(lan, "KhoA/Phòng IT/vpn.txt")
+        assert not lan.ok("GET", "/api/open?t=" + t)["claimed"]
+        k = app.ok("POST", "/api/open/start", {"t": t})
+        eq((k["name"], k["write"]), ("vpn.txt", True))
+        app.denied(401, "POST", "/api/open/start", {"t": t})
+        assert lan.ok("GET", "/api/open?t=" + t)["claimed"] and not ad.ok("GET", "/api/open?t=" + t)["claimed"]
+        h = {"X-Ticket": k["key"]}
+        eq(app.ok("GET", f("KhoA/Kế toán/lương.txt"), headers=h), "hướng dẫn vpn".encode())  # tham số p bị bỏ qua
+        for m, p in srv.ROUTES:
+            if (m, p) not in (("GET", "/api/file"), ("PUT", "/api/file")):
+                app.denied(403, m, p, None if m == "GET" else {}, headers=h)
+        for q in ("", "?mode=over", "?mode=new", "?mode=skip"):
+            app.denied(403, "PUT", "/api/file" + q, b"x", headers=h)
+        app.denied(401, "GET", "/api/file", headers={"X-Ticket": "sai"})
+        app.denied(401, "GET", "/api/file", headers={"X-Ticket": t})
+        v = key(lan, "KhoA/Chung/doc.txt")
+        assert not v["write"]
+        app.denied(403, "PUT", "/api/file?mode=keep", b"x", headers={"X-Ticket": v["key"]})
+
+    @test
+    def _():
+        "Khóa mất tác dụng ngay khi thu quyền hoặc khóa tài khoản"
+        c = ad.ok("GET", "/api/me")["cfg"]
+        c["users"].append({"u": "tam", "name": "", "role": "user", "groups": ["IT"], "off": False, "pw": "matkhau-tam1"})
+        ad.ok("PUT", "/api/cfg", c)
+        w = Web()
+        w.login("tam", "matkhau-tam1")
+        h = {"X-Ticket": key(w, "KhoA/Phòng IT/vpn.txt")["key"]}
+        c = ad.ok("GET", "/api/me")["cfg"]
+        u = next(x for x in c["users"] if x["u"] == "tam")
+        u["groups"] = []
+        c = ad.ok("PUT", "/api/cfg", c)["cfg"]
+        app.denied(403, "PUT", "/api/file?mode=keep", b"x", headers=h)
+        next(x for x in c["users"] if x["u"] == "tam")["off"] = True
+        ad.ok("PUT", "/api/cfg", c)
+        app.denied(401, "GET", "/api/file", headers=h)
+
+    @test
+    def _():
+        "Máy chủ tự tạo chương trình, có sẵn địa chỉ máy chủ và biểu tượng"
+        exe = lan.ok("GET", "/api/open/app")
+        assert exe[:2] == b"MZ" and f"http://127.0.0.1:{srv.PORT}".encode("utf-16-le") in exe and "DOCUHUB_HOME".encode("utf-16-le") not in exe
+        t = time.time()
+        assert lan.ok("GET", "/api/open/app") == exe and time.time() - t < 0.5, "phải dùng lại bản đã tạo"
+
+    @test
+    def _():
+        "Mở thẳng qua chương trình chạy ngầm: đúng máy, đúng tài khoản; đổi mật khẩu thì phải ghép lại; máy chủ khởi động lại vẫn nhớ"
+        def pair(w, key=""):
+            t = ticket(w, "KhoA/Chung/doc.txt")
+            k = app.ok("POST", "/api/open/start", {"t": t, "device": key})["device"]
+            return k, w.ok("GET", "/api/open?t=" + t)["device"]
+        k, i = pair(lan)
+        assert k not in (TMP / "data" / "devices.json").read_text() and i != k, "không được lưu khóa gốc"
+        eq(pair(lan, k), (k, i))
+        assert pair(ad, k)[0] != k, "tài khoản khác không được dùng chung khóa"
+        body = {"p": "KhoA/Chung/doc.txt", "device": i}
+        assert not lan.ok("POST", "/api/open", body)["sent"], "chưa có ai trực"
+        got = queue.Queue()
+        threading.Thread(target=lambda: got.put(Web().ok("GET", "/api/open/wait", headers={"X-Device": k})), daemon=True).start()
+        time.sleep(0.3)
+        assert not ad.ok("POST", "/api/open", body)["sent"], "không được mở file trên máy người khác"
+        r = lan.ok("POST", "/api/open", body)
+        eq((r["sent"], got.get(timeout=3)), (True, {"t": r["t"]}))
+        for bad in ("", "sai", i):
+            app.denied(401, "GET", "/api/open/wait", headers={"X-Device": bad})
+        srv.load_devices()
+        assert srv.device_user(i), "khởi động lại phải còn nhớ"
+        u = next(x for x in srv.CFG["users"] if x["u"] == "lan")
+        keep, u["hash"] = u["hash"], "khac"
+        app.denied(401, "GET", "/api/open/wait", headers={"X-Device": k})
+        u["hash"] = keep
+        srv.WAITERS.clear()
+
+    home = TMP / "maykhach"
+    home.mkdir()
+    exe = TMP / "thu.exe"
+    exe.write_bytes(srv.build_opener("TEST"))
+    env = {**os.environ, "DOCUHUB_HOME": str(home)}
+    log = lambda: (home / "log.txt").read_text(encoding="utf-8") if (home / "log.txt").exists() else ""
+
+    def run(p, w=lan):
+        return subprocess.Popen([str(exe), "docuhub://open/" + ticket(w, p)], env=env)
+
+    def until(fn, what, sec=15):
+        end = time.time() + sec
+        while True:
+            try:
+                r = fn()
+            except OSError:
+                r = None
+            if r:
+                return r
+            assert time.time() < end, f"quá thời gian chờ: {what} | {log()}"
+            time.sleep(0.05)
+    local = lambda n: next((home / "Files").glob("*/" + n), None)
+
+    @test
+    def _():
+        "Chương trình thật: mở, lưu là lên máy chủ, người khác sửa thì lưu riêng, đóng thì dọn bản tạm"
+        p = run("KhoA/Phòng IT/vpn.txt")
+        try:
+            mine = until(lambda: "LAUNCH" in log() and local("vpn.txt"), "mở file")
+            eq(mine.read_text(encoding="utf-8"), "hướng dẫn vpn")
+            assert "ZoneId=3" in open(str(mine) + ":Zone.Identifier").read()
+            mine.write_text("lần 1", encoding="utf-8")
+            until(lambda: vpn.read_text(encoding="utf-8") == "lần 1", "đẩy lên")
+            until(lambda: "Đã lưu lên máy chủ" in log(), "báo đã lưu")
+            q = run("KhoA/Phòng IT/vpn.txt")
+            eq(q.wait(15), 0, "mở lại file đang mở thì chỉ đưa ứng dụng lên")
+            eq(len(list((home / "Files").iterdir())), 1)
+            tmp = mine.with_name("~WRD.tmp")  # kiểu lưu của Office: ghi file tạm rồi thay file cũ
+            tmp.write_text("lần 2", encoding="utf-8")
+            os.replace(tmp, mine)
+            until(lambda: vpn.read_text(encoding="utf-8") == "lần 2", "đẩy lên kiểu Office")
+            time.sleep(1.2)
+            vpn.write_text("của người khác", encoding="utf-8")
+            mine.write_text("lần 3", encoding="utf-8")
+            two = it / "vpn (2).txt"
+            until(lambda: two.read_text(encoding="utf-8") == "lần 3", "lưu riêng")
+            until(lambda: "người khác sửa" in log(), "báo lưu riêng")
+            mine.write_text("lần 4", encoding="utf-8")
+            until(lambda: two.read_text(encoding="utf-8") == "lần 4", "lưu tiếp vào bản riêng")
+            eq(vpn.read_text(encoding="utf-8"), "của người khác")
+            time.sleep(1.2)
+            (home / "quit").write_text("")
+            eq(p.wait(15), 0)
+            eq(list((home / "Files").iterdir()), [], "bản tạm phải được dọn")
+            assert "ERROR" not in log(), log()
+        finally:
+            p.kill()
+            (home / "quit").unlink(missing_ok=True)
+
+    @test
+    def _():
+        "Chương trình thật chạy ngầm: bấm là mở, không qua trình duyệt; máy chủ mất kết nối rồi có lại vẫn mở được"
+        i = until(lambda: next((k for k, d in srv.DEVICES.items() if d["u"] == "lan" and k in srv.WAITERS and srv.WAITERS[k]["t"] > time.time() - 26), None), "chương trình ngầm kết nối")
+        n = log().count("LAUNCH")
+        t = time.time()
+        assert lan.ok("POST", "/api/open", {"p": "KhoA/Chung/doc.txt", "device": i})["sent"]
+        until(lambda: log().count("LAUNCH") == n + 1, "mở thẳng")
+        assert time.time() - t < 5, "mở quá chậm"
+        eq(subprocess.run([str(exe), "/stop"], env=env, timeout=15).returncode, 0)
+        subprocess.Popen([str(exe), "/agent"], env=env)  # như khi Windows khởi động lại
+        srv.WAITERS.clear()
+        until(lambda: i in srv.WAITERS, "tự kết nối lại")
+        assert lan.ok("POST", "/api/open", {"p": "KhoA/Chung/doc.txt", "device": i})["sent"]
+        until(lambda: log().count("LAUNCH") == n + 2, "mở thẳng sau khi khởi động lại")
+        subprocess.run([str(exe), "/stop"], env=env, timeout=15)
+        assert "ERROR" not in log(), log()
+
+    @test
+    def _():
+        "Chương trình thật: chỉ xem thì mở dạng chỉ đọc; hết quyền thì giữ lại bản đang sửa; liên kết lạ bị từ chối"
+        eq(run("KhoA/Chung/doc.txt").wait(15), 0)
+        assert not os.access(local("doc.txt"), os.W_OK)
+        for bad in ("docuhub://open/../../x", "docuhub://evil.example/" + "a" * 43, "docuhub://open/" + "a" * 43 + "?s=http://evil", "C:\\Windows\\notepad.exe"):
+            eq(subprocess.run([str(exe), bad], env=env, timeout=15).returncode, 2, bad)
+        eq(subprocess.run([str(exe), "docuhub://open/" + "a" * 43], env=env, timeout=15).returncode, 1)
+        p = run("KhoA/Phòng IT/vpn.txt")
+        try:
+            mine = until(lambda: local("vpn.txt"), "mở file")
+            until(lambda: "vpn.txt" in log().split("LAUNCH")[-1], "mở xong")
+            srv.OPEN_KEYS.clear()  # như khi máy chủ khởi động lại
+            mine.write_text("chưa lưu được", encoding="utf-8")
+            eq(p.wait(15), 0)
+            eq(mine.read_text(encoding="utf-8"), "chưa lưu được")
+            assert "vẫn còn tại" in log(), log()
+            q = run("KhoA/Phòng IT/vpn.txt")
+            try:
+                until(lambda: len(list((home / "Files").glob("*/vpn.txt"))) == 2, "mở bản mới cạnh bản chưa lưu")
+                subprocess.run([str(exe), "/stop"], env=env, timeout=15)
+                eq(mine.read_text(encoding="utf-8"), "chưa lưu được", "không được xóa bản chưa lưu")
+            finally:
+                q.kill()
+                q.wait(5)
+        finally:
+            p.kill()
+            subprocess.run([str(exe), "/stop"], env=env, timeout=15)
+
+
 def browser():
     fake_machine()
     srv.av_engine, srv.amsi_scan = lambda: "Thử", lambda data, name: b"VIRUS-GIA" in data
@@ -1004,11 +1213,11 @@ def browser():
 
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
-    if mode not in ("api", "browser", "link", "start"):
+    if mode not in ("api", "browser", "link", "start", "open"):
         sys.exit(__doc__)
     setup()
     try:
-        {"api": api, "browser": browser, "link": link, "start": start}[mode]()
+        {"api": api, "browser": browser, "link": link, "start": start, "open": opener}[mode]()
     finally:
         for w in srv.WATCH.values():
             w.stop()

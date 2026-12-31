@@ -62,6 +62,7 @@ Bộ cài làm bốn việc:
 
 - Gửi địa chỉ mới, hoặc tải lại file **Mở DocuHub.html** ở **Quản trị > Tên kho và địa chỉ truy cập** rồi gửi cho mọi người. File cũ còn trỏ về máy cũ.
 - Mọi người cần đăng nhập lại.
+- Ai đang dùng **Mở bằng ứng dụng** thì tải và cài lại **DocuHub Mở File** từ trang web mới, vì bản cũ chỉ nhận file từ máy chủ cũ.
 - Khi bản mới chạy ổn vài ngày, xóa thư mục DocuHub ở máy cũ, nhất là `data`.
 
 ## Dùng hằng ngày
